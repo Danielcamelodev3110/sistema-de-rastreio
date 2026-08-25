@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8">
+<title>Histórico do Produto</title>
+<style>
+  body { font-family: Arial, sans-serif; max-width: 500px; margin: 40px auto; padding: 0 20px; }
+  h1 { color: #222; }
+  .etapa { border-left: 3px solid #2ecc71; padding: 10px 15px; margin-bottom: 10px; background: #f8f8f8; }
+  .data { color: #888; font-size: 0.85em; }
+  #status-atual { font-weight: bold; color: #2ecc71; }
+</style>
+</head>
+<body>
+
+<h1 id="nome-produto">Carregando...</h1>
+<p id="status-atual"></p>
+<div id="timeline"></div>
+
+<script>
+const params = new URLSearchParams(window.location.search);
+const tagId = params.get('tag_id');
+
+fetch(`historico.php?tag_id=${tagId}`)
+  .then(r => r.json())
+  .then(data => {
+    if (data.erro) {
+      document.getElementById('nome-produto').innerText = "Produto não encontrado";
+      return;
+    }
+    document.getElementById('nome-produto').innerText = data.produto.nome_produto;
+    document.getElementById('status-atual').innerText = "Status atual: " + data.produto.status_atual;
+
+    const container = document.getElementById('timeline');
+    if (data.linha_do_tempo.length === 0) {
+      container.innerHTML = "<p>Nenhuma etapa registrada ainda.</p>";
+      return;
+    }
+    data.linha_do_tempo.forEach(item => {
+      const div = document.createElement('div');
+      div.className = 'etapa';
+      div.innerHTML = `<strong>${item.nome_etapa}</strong><br>
+                        <span class="data">${new Date(item.timestamp).toLocaleString('pt-BR')}</span>`;
+      container.appendChild(div);
+    });
+  })
+  .catch(() => {
+    document.getElementById('nome-produto').innerText = "Erro ao carregar dados";
+  });
+</script>
+
+</body>
+</html>

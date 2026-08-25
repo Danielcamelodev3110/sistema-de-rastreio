@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cadastrar Produto - NFC</title>
+<style>
+  body { font-family: Arial, sans-serif; max-width: 450px; margin: 40px auto; padding: 0 20px; }
+  h1 { color: #222; font-size: 1.4em; }
+  label { display: block; margin-top: 15px; font-weight: bold; }
+  input { width: 100%; padding: 10px; margin-top: 5px; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; }
+  button { width: 100%; margin-top: 20px; padding: 12px; background: #2ecc71; color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 1em; }
+  button:hover { background: #27ae60; }
+  button:disabled { background: #95a5a6; cursor: not-allowed; }
+  #btn-nfc { background: #3498db; margin-top: 10px; }
+  #btn-nfc:hover { background: #2980b9; }
+  #btn-nova-leitura { background: #e67e22; margin-top: 8px; display: none; }
+  #btn-nova-leitura:hover { background: #d35400; }
+  #btn-gravar { background: #9b59b6; margin-top: 8px; display: none; }
+  #btn-gravar:hover { background: #8e44ad; }
+  #resultado { margin-top: 20px; font-weight: bold; }
+  #status-nfc { margin-top: 8px; font-size: 0.9em; color: #666; font-weight: bold; }
+  #debug-log { margin-top: 15px; font-size: 0.75em; color: #999; max-height: 100px; overflow-y: auto; border-top: 1px dashed #ccc; padding-top: 8px; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+
+<h1>Cadastrar Novo Produto</h1>
+
+<label for="tag_id">ID da Tag (NFC)</label>
+<input type="text" id="tag_id" placeholder="Aguardando leitura NFC...">
+
+<button id="btn-nfc" onclick="lerNFC()">📡 Ativar Leitura NFC</button>
+<button id="btn-nova-leitura" onclick="reiniciarLeitura()">🔄 Ler Nova Tag</button>
+<button id="btn-gravar" onclick="gravarIdNaTag()">✍️ Gravar ID nesta Tag (tag em branco)</button>
+<p id="status-nfc">Clique no botão acima para iniciar o leitor.</p>
+
+<label for="nome_produto">Nome do Produto</label>
+<input type="text" id="nome_produto" placeholder="Ex: Cadeira Modelo X">
+
+<label for="lote">Lote</label>
+<input type="text" id="lote" placeholder="Ex: LOTE2026-01">
+
+<button onclick="cadastrar()">Cadastrar Produto</button>
+
+<p id="resultado"></p>
+
+<div id="debug-log"></div>
+
+<script>
+let abortController = null;
+
+function log(msg) {
+  console.log('[NFC]', msg);
+  const debugLog = document.getElementById('debug-log');
+  const time = new Date().toLocaleTimeString();
+  debugLog.innerText += `${time} - ${msg}\n`;
+  debugLog.scrollTop = debugLog.scrollHeight;
+}
+
+function gerarIdUnico() {
+  const timestamp = Date.now().toString(36).toUpperCase();
+  const aleatorio = Math.random().toString(36).substring(2, 8).toUpperCase();
+  return 'TAG-' + timestamp + '-' + aleatorio;
+}
+
+async function lerNFC() {
+  const statusNfc = document.getElementById('status-nfc');
+  const btnNfc = document.getElementById('btn-nfc');
+  const btnNovaLeitura = document.getElementById('btn-nova-leitura');
+
+  if (!('NDEFReader' in window)) {
+    statusNfc.style.color = 'red';
+    statusNfc.innerText = 'NFC não suportado. Use o Chrome no Android e acesse via HTTPS.';
+    log('NDEFReader ausente no navegador.');
+    return;
+  }
+
+  if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+    statusNfc.style.color = 'red';
+    statusNfc.innerText = 'O NFC exige conexão segura (HTTPS).';
+    log('Origem insegura: ' + location.protocol + '//' + location.hostname);
+    return;
+  }
+
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      const status = await navigator.permissions.query({ name: 'nfc' });
+      log('Estado da permissão NFC: ' + status.state);
+      if (status.state === 'denied') {
+        statusNfc.style.color = 'red';
+        statusNfc.innerText = 'Permissão de NFC negada nas configurações do Chrome.';
+        return;
+      }
+    }
+  } catch (e) {
+    log('permissions.query não suportado para "nfc": ' + e.message);
+  }
+
+  await iniciarScan();
+  btnNfc.style.display = 'none';
+  btnNovaLeitura.style.display = 'block';
+}
+
+async function iniciarScan() {
+  const statusNfc = document.getElementById('status-nfc');
+  const btnNovaLeitura = document.getElementById('btn-nova-leitura');
+  const btnGravar = document.getElementById('btn-gravar');
+
+  if (abortController) {
+    abortController.abort();
+    log('Scan anterior abortado.');
+  }
+  abortController = new AbortController();
+  btnGravar.style.display = 'none';
+
+  try {
+    btnNovaLeitura.disabled = true;
+    const ndefReader = new NDEFReader();
+
+    await ndefReader.scan({ signal: abortController.signal });
+    log('Scan iniciado com sucesso.');
+
+    statusNfc.style.color = '#3498db';
+    statusNfc.innerText = 'Aproxime a tag NFC da parte traseira do celular...';
+    btnNovaLeitura.disabled = false;
+
+    ndefReader.onreading = event => {
+      log('Evento onreading disparado.');
+      let tagId = null;
+
+      // 1. Tenta ler um ID que já tenhamos gravado antes (registro de texto "TAG-...")
+      if (event.message && event.message.records && event.message.records.length > 0) {
+        for (const record of event.message.records) {
+          if (record.recordType === 'text') {
+            try {
+              const decoder = new TextDecoder(record.encoding || 'utf-8');
+              const texto = decoder.decode(record.data);
+              log('Registro de texto encontrado: ' + texto);
+              tagId = texto;
+              break;
+            } catch (e) {
+              log('Falha ao decodificar registro de texto: ' + e.message);
+            }
+          }
+        }
+      }
+
+      // 2. Se não achou texto gravado, tenta o serialNumber (UID de hardware)
+      if (!tagId && event.serialNumber) {
+        tagId = event.serialNumber.replace(/:/g, '').toUpperCase();
+        log('Usando serialNumber: ' + tagId);
+      }
+
+      if (tagId) {
+        document.getElementById('tag_id').value = tagId;
+        statusNfc.style.color = 'green';
+        statusNfc.innerText = 'Tag NFC identificada: ' + tagId;
+        btnGravar.style.display = 'none';
+      } else {
+        // 3. Tag em branco: sem texto gravado e sem serialNumber exposto.
+        // Oferece a opção de gravar um ID novo nela.
+        statusNfc.style.color = 'orange';
+        statusNfc.innerText = 'Tag em branco detectada — sem ID legível. Toque em "Gravar ID nesta Tag" para formatá-la.';
+        log('Tag sem serialNumber e sem registro de texto — provavelmente em branco.');
+        btnGravar.style.display = 'block';
+      }
+    };
+
+    ndefReader.onreadingerror = () => {
+      log('onreadingerror disparado — provável tag sem formatação NDEF, ou tipo incompatível (ex: Mifare Classic).');
+      statusNfc.style.color = 'orange';
+      statusNfc.innerText = 'Não foi possível ler a estrutura da tag. Se for uma tag NTAG/Ultralight nova (sem formatação), toque em "Gravar ID nesta Tag" para formatá-la. Se for um cartão Mifare Classic, o Web NFC não é compatível com ele.';
+      btnGravar.style.display = 'block';
+    };
+
+  } catch (error) {
+    if (error.name === 'AbortError') {
+      log('Scan abortado intencionalmente (normal ao reiniciar).');
+      return;
+    }
+    statusNfc.style.color = 'red';
+    log('Erro ao iniciar scan: ' + error.name + ' - ' + error.message);
+
+    if (error.name === 'NotAllowedError') {
+      statusNfc.innerText = 'Permissão negada. Permita o uso do NFC nas configurações do Chrome.';
+    } else if (error.name === 'NotSupportedError') {
+      statusNfc.innerText = 'O dispositivo não suporta NFC ou está desativado no sistema.';
+    } else {
+      statusNfc.innerText = 'Erro ao iniciar NFC: ' + error.message;
+    }
+  }
+}
+
+async function gravarIdNaTag() {
+  const statusNfc = document.getElementById('status-nfc');
+  const btnGravar = document.getElementById('btn-gravar');
+
+  const novoId = gerarIdUnico();
+  log('Gerando novo ID para gravar: ' + novoId);
+
+  try {
+    btnGravar.disabled = true;
+    statusNfc.style.color = '#9b59b6';
+    statusNfc.innerText = 'Aproxime a tag novamente para GRAVAR o ID...';
+
+    const writer = new NDEFReader();
+    await writer.write({
+      records: [{ recordType: 'text', data: novoId }]
+    });
+
+    log('Gravação concluída com sucesso.');
+    document.getElementById('tag_id').value = novoId;
+    statusNfc.style.color = 'green';
+    statusNfc.innerText = 'ID gravado na tag com sucesso: ' + novoId;
+    btnGravar.style.display = 'none';
+
+  } catch (error) {
+    log('Erro ao gravar: ' + error.name + ' - ' + error.message);
+    statusNfc.style.color = 'red';
+    if (error.name === 'NotAllowedError') {
+      statusNfc.innerText = 'Permissão negada para gravar na tag.';
+    } else if (error.name === 'NotSupportedError') {
+      statusNfc.innerText = 'Esta tag não suporta gravação (pode estar bloqueada/read-only).';
+    } else {
+      statusNfc.innerText = 'Erro ao gravar na tag: ' + error.message;
+    }
+  } finally {
+    btnGravar.disabled = false;
+  }
+}
+
+function reiniciarLeitura() {
+  document.getElementById('tag_id').value = '';
+  document.getElementById('btn-gravar').style.display = 'none';
+  iniciarScan();
+}
+
+function cadastrar() {
+  const tag_id = document.getElementById('tag_id').value.trim();
+  const nome_produto = document.getElementById('nome_produto').value.trim();
+  const lote = document.getElementById('lote').value.trim();
+  const resultado = document.getElementById('resultado');
+
+  if (!tag_id || !nome_produto) {
+    resultado.style.color = 'red';
+    resultado.innerText = 'Leia (ou grave) uma tag NFC e preencha o Nome do Produto.';
+    return;
+  }
+
+  fetch('cadastrar.php', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tag_id, nome_produto, lote })
+  })
+  .then(r => r.json())
+  .then(data => {
+    if (data.sucesso) {
+      resultado.style.color = 'green';
+      resultado.innerText = 'Produto cadastrado com sucesso!';
+
+      document.getElementById('tag_id').value = '';
+      document.getElementById('nome_produto').value = '';
+      document.getElementById('lote').value = '';
+      document.getElementById('status-nfc').innerText = 'Aproxime outra tag para novo cadastro.';
+      document.getElementById('status-nfc').style.color = '#666';
+    } else {
+      resultado.style.color = 'red';
+      resultado.innerText = 'Erro: ' + (data.erro || 'Falha ao cadastrar.');
+    }
+  })
+  .catch(() => {
+    resultado.style.color = 'red';
+    resultado.innerText = 'Erro de comunicação com o servidor backend.';
+  });
+}
+</script>
+
+</body>
+</html>
